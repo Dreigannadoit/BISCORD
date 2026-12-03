@@ -4,7 +4,8 @@
 
 include("lib/http.bzg");
 include("lib/sqlite.bzg");
-var server = http(8000);
+include("config.bzg");      // Google / GitHub OAuth keys, baseUrl and certificate paths (copy config.example.bzg to config.bzg)
+// (the server itself is created further down, in SERVER SETUP, once the helpers it needs exist)
 
 // ==========================================
 // BISCORD SERVER  (everything lives in this one file, no Node.js)
@@ -38,6 +39,8 @@ var server = http(8000);
 //     PFUH|id||secret|kind|mime|packets     (start sending YOUR profile picture / backdrop; kind = avatar or backdrop)
 //     PFUC|id||index|data                   (one piece of that picture)
 //     PFUDEL|id||secret|kind                (remove YOUR profile picture / backdrop)
+//     OAUTHLOGIN|id||secret                 (Google / GitHub sign-in: log this tab in as the account of the OAuth cookie, see GOOGLE / GITHUB SIGN-IN)
+//     VCLIST / VCJOIN / VCLEAVE / VCSTATE / VCSIG   (voice and video calls, see VOICE / VIDEO CALLS)
 //     ACCTF|id||secret|field|value          (account settings: field = cur (current password), name (new username), pw (new password))
 //     ACCTDO|id||secret                     (all three sent: check the current password, then apply the change)
 //     PFGET|id||username|kind               (ask for somebody's profile picture / backdrop)
@@ -62,6 +65,7 @@ var server = http(8000);
 //     DELETEERR|id|message|                 (a delete was refused)
 //
 //   server -> everyone (only the server may send these; a client that sends one is ignored)
+//     VCJOINED|tab|username|room|flags|pic  VCLEFT|tab|username|room  VCFLAGS|tab|username|room|flags   (who is in which voice channel)
 //     EDITED||username|channel|messageId|newText
 //     DELETED||username|channel|messageId
 //     PROFCHG||username|                    (that person changed their profile: refresh it)
@@ -76,6 +80,7 @@ var server = http(8000);
 // must belong to the logged-in user.
 //
 // Personal project: passwords are plain text and there is no real security.
+// (Accounts that sign in with Google / GitHub have no password at all, see GOOGLE / GITHUB SIGN-IN.)
 
 // ------------------------------------------
 // SETTINGS
@@ -187,6 +192,60 @@ function onlyChars(s, allowed, maxLen) {
     }
     return true;
 }
+
+// ------------------------------------------
+// SERVER SETUP (HTTPS or plain HTTP, worked out from baseUrl in config.bzg)
+// ------------------------------------------
+// The camera and microphone (WebRTC) and secure cookies need HTTPS. There are two ways to get it:
+//   baseUrl = https://localhost[:port]   this program serves HTTPS itself with the certificate named in
+//                                        config.bzg (port 443, or the port written in baseUrl)
+//   any other https:// address           a host in front of this program (GitHub Codespaces, ngrok, a reverse
+//                                        proxy ...) adds the HTTPS, so this program serves plain HTTP on
+//                                        port 8000, the port that host should forward to
+function toNumber(s) {
+    var n = 0;
+    var i = 0;
+    while (i < sizeof(s)) {
+        n = n * 10 + indexOfChar(DIGITS, s[i], 0);
+        i = i + 1;
+    }
+    return n;
+}
+
+// "https://localhost:8443/" -> "localhost:8443"
+function baseHostPart() {
+    var rest = baseUrl;
+    if (substr(rest, 0, 8) == "https://") {
+        rest = substr(rest, 8);
+    }
+    var slash = indexOfChar(rest, "/", 0);
+    if (slash >= 0) {
+        rest = substr(rest, 0, slash);
+    }
+    return rest;
+}
+
+var baseHostText = baseHostPart();
+var baseColon = indexOfChar(baseHostText, ":", 0);
+var baseName = baseHostText;
+var basePort = "";
+if (baseColon >= 0) {
+    baseName = substr(baseHostText, 0, baseColon);
+    basePort = substr(baseHostText, baseColon + 1);
+}
+var useTLS = false;
+if (baseName == "localhost" || baseName == "127.0.0.1") {
+    useTLS = true;
+}
+var serverPort = 8000;
+if (useTLS) {
+    serverPort = 443;
+    if (onlyChars(basePort, DIGITS, 5)) {
+        serverPort = toNumber(basePort);
+    }
+}
+// port, keep-alive connections, WebSocket clients, SSE clients (not used), worker threads
+var server = http(serverPort, 128, 128, 0, 16);
 
 // Turns any text into a quoted SQL string:  it's  ->  'it''s'
 // BSL_SQLite has no bound parameters, so EVERY piece of user text that goes into an
@@ -393,6 +452,10 @@ function createTables() {
     dbExec("CREATE TABLE IF NOT EXISTS profile_images (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, kind VARCHAR(8) NOT NULL, idx INTEGER NOT NULL, mime VARCHAR(16) NOT NULL, chunk TEXT NOT NULL);");
     dbExec("CREATE INDEX IF NOT EXISTS idx_profile_images ON profile_images (user_id, kind, idx);");
 
+    // Which Google / GitHub identity belongs to which account (see GOOGLE / GITHUB SIGN-IN).
+    // provider_id is the provider's own id for the person; picture is their Google / GitHub picture.
+    dbExec("CREATE TABLE IF NOT EXISTS oauth_accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, provider VARCHAR(10) NOT NULL, provider_id VARCHAR(40) NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id), picture TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')), UNIQUE (provider, provider_id));");
+
     // one row per channel in CHANNELS
     var i = 0;
     while (i < sizeof(CHANNELS)) {
@@ -468,6 +531,11 @@ function doLogin(clientId, id, name, password, secret) {
     if (rowCount(rows) < 1) {
         print("Login refused: no account named " + name);
         reply(clientId, "AUTHERR", id, "Wrong username or password.", "");
+        return;
+    }
+    if (substr(rows[0].password, 0, 7) == OAUTH_PW) {
+        print("Login refused: " + name + " signs in with Google / GitHub");
+        reply(clientId, "AUTHERR", id, "That account signs in with Google or GitHub. Use one of those buttons instead.", "");
         return;
     }
     if (rows[0].password != password) {
@@ -1277,6 +1345,10 @@ function doAcctDone(clientId, id, secret) {
         acctFail(clientId, id, "Couldn't find your account.");
         return;
     }
+    if (substr(rows[0].password, 0, 7) == OAUTH_PW) {
+        acctFail(clientId, id, "Accounts that sign in with Google or GitHub can't change their username or password here.");
+        return;
+    }
     if (rows[0].password != cur) {
         print("Account change refused: wrong current password for " + oldName);
         acctFail(clientId, id, "Your current password is wrong.");
@@ -1348,6 +1420,14 @@ function doAcctDone(clientId, id, secret) {
             }
             i1 = i1 + 1;
         }
+        // ...and so does anybody in a voice channel
+        var i4 = 0;
+        while (i4 < sizeof(vcName)) {
+            if (vcName[i4] == oldName) {
+                vcName[i4] = newName;
+            }
+            i4 = i4 + 1;
+        }
         // ...and so do pictures that are still arriving
         var i2 = 0;
         while (i2 < sizeof(pendUser)) {
@@ -1379,6 +1459,617 @@ function doAcctDone(clientId, id, secret) {
     }
 }
 
+// ------------------------------------------
+// GOOGLE / GITHUB SIGN-IN (OAuth 2.0)
+// ------------------------------------------
+// Flow:  login page button -> /login/google or /login/github -> the provider -> /google-callback or
+// /github-callback. The callback trades the code for a token, reads the person's profile, finds or creates the
+// BISCORD account that belongs to that Google / GitHub identity (table oauth_accounts) and sets the bsl_session
+// cookie. The login page then sends  OAUTHLOGIN|id||secret  over its WebSocket. The server reads the cookie when
+// the WebSocket connects (onConnect), so the packet needs no password: it just says "use the sign-in this socket
+// came with". The answer is AUTHOK, exactly like a password login.
+//
+// An account made through OAuth stores OAUTH_PW instead of a password, and doLogin / doAcctDone refuse it, so the
+// only way into it is through the provider. Accounts are matched by the provider's own id, never by name or
+// e-mail, so signing in with Google can never take over an existing password account.
+var OAUTH_PW = "!oauth!";
+var NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
+var URL_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:/._-?=&%~+";
+
+// the provider answered with HTTP 200
+function isSuccess(response) {
+    if (response == null) {
+        return false;
+    }
+    return substr(response, 0, 5) == "HTTP/" && substr(response, 9, 3) == "200";
+}
+
+function oauthConfigured(clientId) {
+    return sizeof(clientId) > 8 && substr(clientId, 0, 5) != "YOUR_" && substr(clientId, 0, 7) != "GITHUB_";
+}
+
+function profileField(profile, key) {
+    // Missing object properties raise runtime errors in BSL.
+    if (regex("\"" + key + "\":", stringifyJSON(profile)) == "") {
+        return null;
+    }
+    try {
+        return profile[key];
+    } catch (error) {
+        return null;
+    }
+}
+
+// a text field of the profile, or "" if it is missing or not text
+function profileText(profile, key) {
+    var v = profileField(profile, key);
+    if (v.type != "string") {
+        return "";
+    }
+    return v;
+}
+
+// position of the first `pat` in `s` at or after `from`, or -1
+function indexOfStr(s, pat, from) {
+    var n = sizeof(s);
+    var m = sizeof(pat);
+    var i = from;
+    while (i + m <= n) {
+        if (substr(s, i, m) == pat) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+// The value of  "key": ...  read straight from the JSON text: a number's digits or the text inside quotes.
+// (Provider ids are read this way so a big number never goes through BSL's number type.)
+function jsonScalar(body, key) {
+    var at = indexOfStr(body, "\"" + key + "\":", 0);
+    if (at < 0) {
+        return "";
+    }
+    var n = sizeof(body);
+    var i = at + sizeof(key) + 3;
+    while (i < n && body[i] == " ") {
+        i = i + 1;
+    }
+    var quoted = false;
+    if (i < n && body[i] == "\"") {
+        quoted = true;
+        i = i + 1;
+    }
+    var out = "";
+    while (i < n && sizeof(out) < 41) {
+        var ch = body[i];
+        if (quoted && ch == "\"") {
+            return out;
+        }
+        if (!quoted && indexOfChar(DIGITS, ch, 0) < 0) {
+            return out;
+        }
+        out = out + ch;
+        i = i + 1;
+    }
+    return out;
+}
+
+// letters, digits and _ . - only, at most 16 characters
+function cleanName(s) {
+    var out = "";
+    var i = 0;
+    var n = sizeof(s);
+    while (i < n && sizeof(out) < 16) {
+        if (indexOfChar(NAME_CHARS, s[i], 0) >= 0) {
+            out = out + s[i];
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// a username nobody has yet: the name, or the name with 2, 3, 4 ... at the end
+function freeUsername(base) {
+    var root = cleanName(base);
+    if (sizeof(root) < 2) {
+        root = "user";
+    }
+    var candidate = root;
+    var count = 1;
+    while (rowCount(dbQuery("SELECT id FROM users WHERE username = " + sqlStr(candidate) + ";")) > 0 && count < 500) {
+        count = count + 1;
+        var suffix = "" + count;
+        var keep = 16 - sizeof(suffix);
+        if (sizeof(root) < keep) {
+            keep = sizeof(root);
+        }
+        candidate = substr(root, 0, keep) + suffix;
+    }
+    return candidate;
+}
+
+// Only pictures from Google or GitHub's own picture hosts are kept (they are shown in other people's browsers).
+function pictureOk(url) {
+    if (sizeof(url) < 12 || sizeof(url) > 300) {
+        return false;
+    }
+    if (substr(url, 0, 8) != "https://" || !onlyChars(url, URL_CHARS, 300)) {
+        return false;
+    }
+    var slash = indexOfChar(url, "/", 8);
+    if (slash < 0) {
+        return false;
+    }
+    var host = substr(url, 8, slash - 8);
+    if (host == "avatars.githubusercontent.com") {
+        return true;
+    }
+    return sizeof(host) > 22 && substr(host, sizeof(host) - 22) == ".googleusercontent.com";
+}
+
+// [providerId, wantedUsername, pictureUrl] from the provider's profile JSON, or [] if it has no usable id
+function oauthIdentity(provider, body) {
+    var profile = parseJSON(body);
+    var pid = "";
+    var base = "";
+    var picture = "";
+    if (provider == "google") {
+        pid = jsonScalar(body, "sub");
+        base = profileText(profile, "given_name");
+        if (base == "") {
+            base = profileText(profile, "name");
+        }
+        picture = profileText(profile, "picture");
+    } else {
+        pid = jsonScalar(body, "id");
+        base = profileText(profile, "login");
+        if (base == "") {
+            base = profileText(profile, "name");
+        }
+        picture = profileText(profile, "avatar_url");
+    }
+    if (!onlyChars(pid, DIGITS, 40)) {
+        return [];
+    }
+    if (!pictureOk(picture)) {
+        picture = "";
+    }
+    return [pid, base, picture];
+}
+
+// The BISCORD username for this Google / GitHub identity. The first sign-in creates the account.
+// Returns "" if it could not be saved.
+function oauthUser(provider, pid, base, picture) {
+    var rows = dbQuery("SELECT u.username AS username FROM oauth_accounts o JOIN users u ON u.id = o.user_id WHERE o.provider = "
+                       + sqlStr(provider) + " AND o.provider_id = " + sqlStr(pid) + ";");
+    if (rowCount(rows) > 0) {
+        dbExec("UPDATE oauth_accounts SET picture = " + sqlStr(picture) + " WHERE provider = " + sqlStr(provider)
+               + " AND provider_id = " + sqlStr(pid) + ";");
+        return rows[0].username;
+    }
+    var made = freeUsername(base);
+    if (!dbExec("INSERT INTO users (username, password) VALUES (" + sqlStr(made) + ", " + sqlStr(OAUTH_PW + provider) + ");")) {
+        return "";
+    }
+    if (!dbExec("INSERT INTO oauth_accounts (provider, provider_id, user_id, picture) VALUES (" + sqlStr(provider) + ", " + sqlStr(pid)
+                + ", (SELECT id FROM users WHERE username = " + sqlStr(made) + "), " + sqlStr(picture) + ");")) {
+        dbExec("DELETE FROM users WHERE username = " + sqlStr(made) + ";");
+        return "";
+    }
+    print("New account from " + provider + " sign-in: " + made);
+    return made;
+}
+
+// The Google / GitHub picture of an account ("" if it has none), shown on its call tile.
+function oauthPictureOf(name) {
+    var rows = dbQuery("SELECT o.picture AS picture FROM oauth_accounts o JOIN users u ON u.id = o.user_id WHERE u.username = " + sqlStr(name) + " LIMIT 1;");
+    if (rowCount(rows) < 1) {
+        return "";
+    }
+    return rows[0].picture;
+}
+
+// Sign-ins that are still good: the cookie's session id -> the BISCORD username (kept in memory, like the sessions).
+var oaId = [];
+var oaName = [];
+var oaProv = [];
+var oaNext = 0;
+var OA_MAX = 200;
+
+function oaRemember(sessionId, name, provider) {
+    var i = 0;
+    while (i < sizeof(oaId)) {
+        if (oaId[i] == sessionId) {
+            oaName[i] = name;
+            oaProv[i] = provider;
+            return;
+        }
+        i = i + 1;
+    }
+    if (sizeof(oaId) < OA_MAX) {
+        oaId[sizeof(oaId)] = sessionId;
+        oaName[sizeof(oaName)] = name;
+        oaProv[sizeof(oaProv)] = provider;
+        return;
+    }
+    oaId[oaNext] = sessionId;
+    oaName[oaNext] = name;
+    oaProv[oaNext] = provider;
+    oaNext = oaNext + 1;
+    if (oaNext >= OA_MAX) {
+        oaNext = 0;
+    }
+}
+
+// slot of the sign-in the current request carries, or -1
+function oaIndexForRequest() {
+    if (server.oauthSessionGet() == null) {
+        return -1;
+    }
+    var sid = server.getCookie("bsl_session");
+    if (sid == null || sid == "") {
+        return -1;
+    }
+    var i = 0;
+    while (i < sizeof(oaId)) {
+        if (oaId[i] == sid) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+function oaForgetRequest() {
+    var sid = server.getCookie("bsl_session");
+    if (sid == null || sid == "") {
+        return;
+    }
+    var i = 0;
+    while (i < sizeof(oaId)) {
+        if (oaId[i] == sid) {
+            oaId[i] = "";
+            oaName[i] = "";
+            oaProv[i] = "";
+        }
+        i = i + 1;
+    }
+}
+
+// Back to the login page with a reason (login.js turns the code into a message).
+function oauthFail(code) {
+    server.redirect("/?autherror=" + code);
+}
+
+function oauthBegin(authUrl, clientId, redirectUri, scope, missingCode) {
+    if (!oauthConfigured(clientId)) {
+        oauthFail(missingCode);
+        return;
+    }
+    if (server.oauthStart(authUrl, clientId, redirectUri, scope) != 1) {
+        oauthFail("start");
+    }
+}
+
+function finishLogin(provider, tokenUrl, clientId, clientSecret, redirectUri, profileUrl) {
+    if (server.oauthValidateState() != 1) {
+        oauthFail("state");
+        return;
+    }
+    var code = server.getQuery("code");
+    if (code == null) {
+        oauthFail("denied");
+        return;
+    }
+    var response = server.oauthExchangeCode(tokenUrl, clientId, clientSecret, redirectUri, code);
+    if (!isSuccess(response)) {
+        oauthFail("exchange");
+        return;
+    }
+    var token = server.oauthGetAccessToken(server.getResponseBody(response));
+    if (token == null) {
+        oauthFail("exchange");
+        return;
+    }
+    var headers = "Authorization: Bearer " + token + "\r\nAccept: application/json\r\n";
+    var profileResponse = server.requestGET(profileUrl, headers);
+    if (!isSuccess(profileResponse)) {
+        oauthFail("profile");
+        return;
+    }
+    var body = server.getResponseBody(profileResponse);
+    var who = oauthIdentity(provider, body);
+    if (sizeof(who) < 3) {
+        oauthFail("profile");
+        return;
+    }
+    var made = oauthUser(provider, who[0], who[1], who[2]);
+    if (made == "") {
+        oauthFail("account");
+        return;
+    }
+    var sessionId = server.oauthSessionCreate(body);
+    if (sessionId == null) {
+        oauthFail("session");
+        return;
+    }
+    server.oauthSessionClear();
+    oaRemember(sessionId, made, provider);
+    print("Signed in with " + provider + ": " + made);
+    server.addHeader("Set-Cookie: bsl_session=" + sessionId + "; Path=/; Max-Age=3600; HttpOnly; Secure; SameSite=Lax");
+    server.redirect("/?signedin=1");
+}
+
+// The OAuth sign-in each WebSocket arrived with, by client id: the BISCORD username, or "" for none.
+// Read in onConnect because that is where the cookie of the WebSocket request can be seen.
+var wsOa = [];
+
+function ensureWs(clientId) {
+    while (sizeof(wsOa) <= clientId) {
+        wsOa[sizeof(wsOa)] = "";
+    }
+}
+
+// OAUTHLOGIN|id||secret
+function doOauthLogin(clientId, id, secret) {
+    ensureWs(clientId);
+    if (!secretValid(secret)) {
+        reply(clientId, "AUTHERR", id, "Please reload the page and try again.", "");
+        return;
+    }
+    var who = wsOa[clientId];
+    if (who == "") {
+        reply(clientId, "AUTHERR", id, "Your Google / GitHub sign-in has expired. Please sign in again.", "");
+        return;
+    }
+    var rows = dbQuery("SELECT username FROM users WHERE username = " + sqlStr(who) + ";");
+    if (rowCount(rows) < 1) {
+        reply(clientId, "AUTHERR", id, "Couldn't find your account. Please sign in again.", "");
+        return;
+    }
+    startSession(id, rows[0].username, secret);
+    reply(clientId, "AUTHOK", id, rows[0].username, "");
+}
+
+// ------------------------------------------
+// VOICE / VIDEO CALLS (WebRTC signaling)
+// ------------------------------------------
+// The audio and video travel straight between the browsers. The server only introduces them and passes along
+// their connection notes (SDP / ICE), so it keeps just who is in which voice channel.
+//
+//   client -> server                                    server -> that client
+//     VCLIST|id||                  who is where           VCP|id|username|room|tab|flags|picture ... VCPEND|id||
+//     VCJOIN|id||secret|room|flags join a channel         VCOK|id|room|   then  VCPEER|id|username|tab|flags|picture
+//     VCLEAVE|id||secret           leave it                (one VCPEER per person already there: the newcomer
+//     VCSTATE|id||secret|flags     mic / camera / deafen    sends each of them an offer)
+//     VCSIG|id||secret|to|msgId|i|n|chunk                  VCERR|id|message|
+//                                  a piece of a note       VCSIG|fromTab|fromName|msgId|i|n|chunk
+//   server -> everyone
+//     VCJOINED|tab|username|room|flags|picture    VCLEFT|tab|username|room    VCFLAGS|tab|username|room|flags
+//
+// flags is three characters, each 0 or 1: microphone on, camera on, deafened. A client can't send VCJOINED, VCLEFT
+// or VCFLAGS: they are ignored like every other server-only packet. VCJOIN, VCLEAVE, VCSTATE and VCSIG carry the
+// login secret, so a tab id alone (visible to everybody) can't speak for somebody else.
+var VOICE_ROOMS = ["lounge", "newshall"];     // keep in sync with public/scripts/call.js
+var VOICE_MAX = 8;                            // a mesh of direct connections: 8 people is plenty
+var vcTab = [];       // tab id of everybody in a voice channel ("" = free slot)
+var vcClient = [];    // ...their WebSocket client id
+var vcName = [];
+var vcRoom = [];
+var vcFlags = [];
+var vcPic = [];
+
+function voiceRoomKnown(room) {
+    var i = 0;
+    while (i < sizeof(VOICE_ROOMS)) {
+        if (VOICE_ROOMS[i] == room) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+function vcFindTab(id) {
+    if (id == "") {
+        return -1;
+    }
+    var i = 0;
+    while (i < sizeof(vcTab)) {
+        if (vcTab[i] == id) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+function vcFindClient(clientId) {
+    var i = 0;
+    while (i < sizeof(vcTab)) {
+        if (vcTab[i] != "" && vcClient[i] == clientId) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+function vcCount(room) {
+    var n = 0;
+    var i = 0;
+    while (i < sizeof(vcTab)) {
+        if (vcTab[i] != "" && vcRoom[i] == room) {
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+// frees the slot and tells everybody
+function vcRemove(at) {
+    var tab = vcTab[at];
+    var name = vcName[at];
+    var room = vcRoom[at];
+    vcTab[at] = "";
+    vcClient[at] = -1;
+    vcName[at] = "";
+    vcRoom[at] = "";
+    vcFlags[at] = "";
+    vcPic[at] = "";
+    print(name + " left voice channel " + room);
+    server.sendAll("VCLEFT|" + tab + "|" + name + "|" + room);
+}
+
+function vcAdd(id, clientId, name, room, flags, pic) {
+    var i = 0;
+    while (i < sizeof(vcTab)) {
+        if (vcTab[i] == "") {
+            vcTab[i] = id;
+            vcClient[i] = clientId;
+            vcName[i] = name;
+            vcRoom[i] = room;
+            vcFlags[i] = flags;
+            vcPic[i] = pic;
+            return i;
+        }
+        i = i + 1;
+    }
+    var at = sizeof(vcTab);
+    vcTab[at] = id;
+    vcClient[at] = clientId;
+    vcName[at] = name;
+    vcRoom[at] = room;
+    vcFlags[at] = flags;
+    vcPic[at] = pic;
+    return at;
+}
+
+// The login (session slot) behind a voice packet, or -1 after answering VCERR if the secret is wrong.
+function voiceSession(clientId, id, secret) {
+    var s = findSession(id);
+    if (s < 0) {
+        reply(clientId, "VCERR", id, "Please log in again.", "");
+        return -1;
+    }
+    if (!secretOk(s, secret)) {
+        print("Voice request refused: wrong secret for " + sessName[s]);
+        reply(clientId, "VCERR", id, "Please log out and back in, then try again.", "");
+        return -1;
+    }
+    return s;
+}
+
+// VCJOIN|id||secret|room|flags
+function doVoiceJoin(clientId, id, payload) {
+    var a = parsePair(payload);             // secret | room|flags
+    var s = voiceSession(clientId, id, a[0]);
+    if (s < 0) {
+        return;
+    }
+    var b = parsePair(a[1]);                // room | flags
+    var room = b[0];
+    var flags = b[1];
+    if (!voiceRoomKnown(room)) {
+        reply(clientId, "VCERR", id, "That voice channel doesn't exist.", "");
+        return;
+    }
+    if (sizeof(flags) != 3 || !onlyChars(flags, "01", 3)) {
+        flags = "000";
+    }
+    var old = vcFindTab(id);
+    if (old >= 0) {
+        vcRemove(old);                      // moving from one channel to another
+    }
+    if (vcCount(room) >= VOICE_MAX) {
+        reply(clientId, "VCERR", id, "That voice channel is full (" + VOICE_MAX + " people).", "");
+        return;
+    }
+    var pic = oauthPictureOf(sessName[s]);
+    var at = vcAdd(id, clientId, sessName[s], room, flags, pic);
+    print(sessName[s] + " joined voice channel " + room);
+    reply(clientId, "VCOK", id, room, "");
+    // who is already there: the newcomer sends each of them an offer
+    var i = 0;
+    while (i < sizeof(vcTab)) {
+        if (i != at && vcTab[i] != "" && vcRoom[i] == room) {
+            reply(clientId, "VCPEER", id, vcName[i], vcTab[i] + "|" + vcFlags[i] + "|" + vcPic[i]);
+        }
+        i = i + 1;
+    }
+    server.sendAll("VCJOINED|" + id + "|" + sessName[s] + "|" + room + "|" + flags + "|" + pic);
+}
+
+// VCLEAVE|id||secret
+function doVoiceLeave(clientId, id, secret) {
+    var s = findSession(id);
+    if (s < 0 || !secretOk(s, secret)) {
+        return;
+    }
+    var at = vcFindTab(id);
+    if (at >= 0) {
+        vcRemove(at);
+    }
+}
+
+// VCSTATE|id||secret|flags
+function doVoiceState(clientId, id, payload) {
+    var a = parsePair(payload);             // secret | flags
+    var s = findSession(id);
+    if (s < 0 || !secretOk(s, a[0])) {
+        return;
+    }
+    var at = vcFindTab(id);
+    if (at < 0 || sizeof(a[1]) != 3 || !onlyChars(a[1], "01", 3)) {
+        return;
+    }
+    vcFlags[at] = a[1];
+    server.sendAll("VCFLAGS|" + id + "|" + vcName[at] + "|" + vcRoom[at] + "|" + a[1]);
+}
+
+// VCSIG|id||secret|to|msgId|i|n|chunk  ->  to that tab (same channel only):  VCSIG|fromTab|fromName|msgId|i|n|chunk
+function doVoiceSignal(clientId, id, payload) {
+    var s = findSession(id);
+    var at = vcFindTab(id);
+    if (s < 0 || at < 0) {
+        return;
+    }
+    var a = parsePair(payload);             // secret | to|msgId|i|n|chunk
+    if (!secretOk(s, a[0])) {
+        return;
+    }
+    var b = parsePair(a[1]);                // to | msgId|i|n|chunk
+    var to = vcFindTab(b[0]);
+    if (to < 0 || to == at || vcRoom[to] != vcRoom[at] || sizeof(b[1]) > 2000) {
+        return;
+    }
+    server.send(vcClient[to], "VCSIG|" + id + "|" + vcName[at] + "|" + b[1]);
+}
+
+// VCLIST|id||  ->  one VCP per person in a voice channel, then VCPEND
+function doVoiceList(clientId, id) {
+    if (findSession(id) >= 0) {
+        var i = 0;
+        while (i < sizeof(vcTab)) {
+            if (vcTab[i] != "") {
+                reply(clientId, "VCP", id, vcName[i], vcRoom[i] + "|" + vcTab[i] + "|" + vcFlags[i] + "|" + vcPic[i]);
+            }
+            i = i + 1;
+        }
+    }
+    reply(clientId, "VCPEND", id, "", "");
+}
+
+// a WebSocket closed: whoever was in a call through it has left
+function voiceDisconnect(clientId) {
+    var at = vcFindClient(clientId);
+    if (at >= 0) {
+        vcRemove(at);
+    }
+}
+
 createTables();
 upgradeTables();
 var cu = dbQuery("SELECT COUNT(*) AS n FROM users;");
@@ -1396,8 +2087,40 @@ if (rowCount(cu) > 0 && rowCount(cm) > 0) {
 server.get = function (path, data){
     print("get loc:" + path );
 
+    // Google / GitHub sign-in (OAuth 2.0)
+    if(path == "/login/google"){
+        server.addHeader("Cache-Control: no-store");
+        oauthBegin("https://accounts.google.com/o/oauth2/v2/auth", googleClientId, googleRedirectUri, "openid email profile", "nogoogle");
+    }
+    else if(path == "/login/github"){
+        server.addHeader("Cache-Control: no-store");
+        oauthBegin("https://github.com/login/oauth/authorize", githubClientId, githubRedirectUri, "read:user", "nogithub");
+    }
+    else if(path == "/google-callback"){
+        server.addHeader("Cache-Control: no-store");
+        finishLogin("google", "https://oauth2.googleapis.com/token", googleClientId, googleClientSecret, googleRedirectUri,
+                    "https://openidconnect.googleapis.com/v1/userinfo");
+        gc();
+    }
+    else if(path == "/github-callback"){
+        server.addHeader("Cache-Control: no-store");
+        finishLogin("github", "https://github.com/login/oauth/access_token", githubClientId, githubClientSecret, githubRedirectUri,
+                    "https://api.github.com/user");
+        gc();
+    }
+    // Who the OAuth cookie belongs to (the login page uses it to offer "Continue as ...")
+    else if(path == "/api/me"){
+        server.addHeader("Cache-Control: no-store");
+        var meAt = oaIndexForRequest();
+        if(meAt < 0){
+            server.sendResponse("{\"signedIn\":false}", "application/json", 200);
+        } else {
+            server.sendResponse(stringifyJSON({signedIn: true, username: oaName[meAt], provider: oaProv[meAt], picture: oauthPictureOf(oaName[meAt])}), "application/json", 200);
+        }
+        gc();
+    }
     // Login / sign up page
-    if(path == "/" || path == "/login" || path == "/login.html"){
+    else if(path == "/" || path == "/login" || path == "/login.html"){
         server.sendFile("public/login.html");
     }
     // Chat page (the page itself sends you back to the login page if you are not logged in)
@@ -1422,9 +2145,34 @@ server.get = function (path, data){
     else if(path == "/scripts/chat.js"){
         server.sendFile("public/scripts/chat.js");
     }
+    else if(path == "/scripts/call.js"){
+        server.sendFile("public/scripts/call.js");
+    }
+    else if(path == "/call.css"){
+        server.sendFile("public/call.css");
+    }
     else{
         server.sendFile("public/404.html");
     }
+};
+
+// Log out of the Google / GitHub sign-in (forget the cookie). Only the page itself may ask: the Origin must be baseUrl.
+server.post = function (path, data){
+    server.addHeader("Cache-Control: no-store");
+    if(path == "/logout"){
+        if(server.getHeader("Origin") != baseUrl){
+            print("Logout refused: Origin " + server.getHeader("Origin") + " is not baseUrl " + baseUrl);
+            server.sendResponse("Invalid request origin.", "text/plain", 403);
+        } else {
+            oaForgetRequest();
+            server.oauthSessionClear();
+            server.addHeader("Set-Cookie: bsl_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax");
+            server.sendResponse("Signed out.", "text/plain", 200);
+        }
+    } else {
+        server.sendResponse("Not found.", "text/plain", 404);
+    }
+    gc();
 };
 
 // =======================================================
@@ -1433,6 +2181,18 @@ server.get = function (path, data){
 
 server.onConnect = function (clientId) {
     print("WebSocket connected! Client ID: " + clientId);
+
+    // Did this WebSocket arrive with a Google / GitHub sign-in cookie? OAUTHLOGIN will use it.
+    ensureWs(clientId);
+    wsOa[clientId] = "";
+    var oaAt = oaIndexForRequest();
+    if (oaAt >= 0) {
+        if (server.getHeader("Origin") == baseUrl) {
+            wsOa[clientId] = oaName[oaAt];
+        } else {
+            print("OAuth sign-in ignored: the page's Origin " + server.getHeader("Origin") + " is not baseUrl " + baseUrl + " (see config.bzg)");
+        }
+    }
 
     // Send a welcome message to this specific client
     server.send(clientId, "Welcome toWebSocket server!");
@@ -1529,6 +2289,35 @@ server.onData = function (message, clientId) {
         var ug = parsePacket(message);         // type, id, (name), username|kind
         doPfGet(clientId, ug[1], ug[3]);
     }
+    else if (type == "OAUTHLOGIN") {
+        var ol = parsePacket(message);         // type, id, (name), secret
+        doOauthLogin(clientId, ol[1], ol[3]);
+    }
+    else if (type == "VCLIST") {
+        var vi = parsePacket(message);
+        doVoiceList(clientId, vi[1]);
+    }
+    else if (type == "VCJOIN") {
+        var vj = parsePacket(message);         // type, id, (name), secret|room|flags
+        doVoiceJoin(clientId, vj[1], vj[3]);
+    }
+    else if (type == "VCLEAVE") {
+        var vl = parsePacket(message);         // type, id, (name), secret
+        doVoiceLeave(clientId, vl[1], vl[3]);
+    }
+    else if (type == "VCSTATE") {
+        var vt = parsePacket(message);         // type, id, (name), secret|flags
+        doVoiceState(clientId, vt[1], vt[3]);
+    }
+    else if (type == "VCSIG") {
+        var vs = parsePacket(message);         // type, id, (name), secret|to|msgId|i|n|chunk   (never printed: it is long)
+        doVoiceSignal(clientId, vs[1], vs[3]);
+        gc();
+    }
+    else if (substr(type, 0, 2) == "VC") {
+        // VCJOINED, VCLEFT, VCFLAGS, VCOK ... Only the server sends these. A client that sends one is faking it: do not pass it on.
+        print("Ignored a fake " + type + " packet from client " + clientId);
+    }
     else if (type == "PROFCHG" || type == "PROF" || type == "PROFNONE" || type == "PROFOK" || type == "PROFERR" || type == "PFIH" || type == "PFIC" || type == "PFIERR" || type == "ACCTOK" || type == "ACCTERR" || type == "NAMECHG") {
         // Only the server sends these. If a client sends one it is a fake: do not pass it on.
         print("Ignored a fake " + type + " packet from client " + clientId);
@@ -1561,6 +2350,21 @@ server.onData = function (message, clientId) {
 
 server.onDisconnect = function (clientId) {
     print("WebSocket disconnected! Client ID: " + clientId);
+    voiceDisconnect(clientId);
+    ensureWs(clientId);
+    wsOa[clientId] = "";
 };
 
-server.run();
+if (useTLS) {
+    // https://localhost: this program does the HTTPS itself
+    if (server.enableTLS(certificatePath, privateKeyPath) == -1) {
+        print("TLS setup failed; BISCORD was not started. Check certificatePath and privateKeyPath in config.bzg (see README, SSL certificate).");
+    } else {
+        print("Open " + baseUrl);
+        server.run();
+    }
+} else {
+    // a host in front (Codespaces, ngrok ...) does the HTTPS
+    print("Open " + baseUrl + "  (plain HTTP on port " + serverPort + ", the host in front adds the HTTPS)");
+    server.run();
+}

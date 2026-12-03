@@ -1,0 +1,218 @@
+/* BISCORD voice and video calls. Loaded by chat.html after style.css (uses its colours and fonts).
+   Look: the "Voice Chat - Lounge" frame of the Figma design (docs/Figma_Design.png). */
+
+[hidden] { display: none !important; }
+
+/* ------------------------------------------------------------
+   SIDEBAR: voice channels and who is in them
+------------------------------------------------------------ */
+.section-voice { margin-top: 26px; padding-top: 18px; border-top: var(--line) solid var(--ink); }
+.voice-list { gap: 6px; }
+.vchannel .vicon { flex: none; display: grid; place-items: center; width: 22px; opacity: .75; }
+.vchannel.active .vicon { opacity: 1; }
+.vchannel .vcount {
+    min-width: 24px;
+    padding: 0 7px 1px;
+    font-family: var(--display);
+    font-size: 13px;
+    line-height: 18px;
+    text-align: center;
+    color: var(--ink);
+    background: var(--white);
+    border: 2px solid var(--ink);
+    border-radius: 999px;
+}
+.vchannel .vcount:empty { display: none; }
+.vchannel.live:not(.active) { background: rgba(53, 208, 127, .5); border-color: var(--ink); }
+.vchannel.live .vicon { color: var(--ink); opacity: 1; }
+
+/* a text channel is not "the current page" while a voice stage is open */
+#chatScreen.in-voice #channelList .channel.active {
+    color: var(--ink);
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    animation: none;
+}
+#chatScreen.in-voice #channelList .channel.active .hash { opacity: .6; animation: none; }
+
+.vc-members { margin: 6px 0 4px 30px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.vc-member { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 14px; font-weight: 800; }
+.vc-member .vc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vc-member .avatar, .vtile .avatar { position: relative; overflow: hidden; }
+.vc-member .avatar {
+    width: 26px; height: 26px; font-size: 13px; border-width: 2px;
+    box-shadow: 0 2px 0 var(--ink), inset 0 -3px 0 rgba(27, 18, 48, .18), inset 2px 2px 0 rgba(255, 255, 255, .5);
+}
+.avatar-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.vc-ico { flex: none; display: grid; place-items: center; width: 20px; height: 20px; color: var(--ink); }
+.vc-ico.off { color: #C0322B; }
+.vc-member.speaking .avatar { outline: 3px solid var(--green); outline-offset: 1px; }
+.vc-member.me .vc-name { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
+
+/* ------------------------------------------------------------
+   DOCK: shown above your user card while you are in a call
+------------------------------------------------------------ */
+.call-dock {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 12px 12px;
+    padding: 6px 8px 6px 6px;
+    background: var(--green);
+    border: 3px solid var(--ink);
+    border-radius: 18px;
+    box-shadow: 0 5px 0 var(--ink), inset 0 3px 0 rgba(255, 255, 255, .35);
+}
+.call-dock.connecting { background: var(--yellow); }
+.dock-open {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+    padding: 2px 4px; font: inherit; text-align: left; color: var(--ink); background: none; border: 0; border-radius: 10px; cursor: pointer;
+}
+.dock-text { display: flex; flex-direction: column; min-width: 0; overflow: hidden; line-height: 1.15; }
+.dock-text b { font-size: 14px; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dock-text small { font-size: 12px; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dock-wave { flex: none; display: flex; align-items: flex-end; gap: 3px; height: 20px; }
+.dock-wave i { width: 5px; height: 8px; background: var(--ink); border-radius: 3px; animation: dock-bar 1s ease-in-out infinite; }
+.dock-wave i:nth-child(2) { animation-delay: .2s; }
+.dock-wave i:nth-child(3) { animation-delay: .4s; }
+.call-dock.connecting .dock-wave i { animation-duration: .5s; }
+@keyframes dock-bar { 0%, 100% { height: 6px; } 50% { height: 20px; } }
+.dock-btn {
+    flex: none; display: grid; place-items: center; width: 32px; height: 32px; padding: 0;
+    color: var(--ink); background: var(--white); border: 3px solid var(--ink); border-radius: 12px;
+    box-shadow: 0 3px 0 var(--ink); cursor: pointer;
+}
+.dock-btn:hover:not(:disabled) { transform: translateY(-1px); }
+.dock-btn:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 var(--ink); }
+.dock-btn.off { background: var(--pink); }
+.dock-btn.leave { color: var(--white); background: #F0443C; }
+.dock-btn:disabled { opacity: .5; cursor: not-allowed; }
+
+/* ------------------------------------------------------------
+   HEADER while a voice channel is open
+------------------------------------------------------------ */
+.chanbar .vhash { display: none; color: var(--purple); }
+.main.in-call .chanbar .hash { display: none; }
+.main.in-call .chanbar .vhash { display: inline-grid; place-items: center; }
+
+/* ------------------------------------------------------------
+   STAGE: replaces the text chat while a voice channel is open
+------------------------------------------------------------ */
+.call-stage { display: none; flex: 1; min-height: 0; flex-direction: column; }
+.main.in-call > .call-stage { display: flex; }
+.main.in-call > :not(.chanbar):not(.call-stage) { display: none !important; }
+
+.call-body { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 24px 22px; display: flex; flex-direction: column; }
+.call-grid {
+    display: grid;
+    gap: 22px;
+    width: 100%;
+    max-width: 1280px;
+    margin: auto;                       /* centred up and down when there is room */
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.call-grid[data-count="0"] { display: none; }
+.call-grid[data-count="1"] { grid-template-columns: minmax(0, 760px); justify-content: center; }
+.call-grid[data-count="5"], .call-grid[data-count="6"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.call-grid[data-count="7"], .call-grid[data-count="8"] { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+
+.call-empty { margin: auto; text-align: center; max-width: 340px; }
+.call-empty-mascot { width: 110px; filter: drop-shadow(5px 5px 0 var(--ink)); transform: rotate(-5deg); }
+.call-empty p {
+    margin: 22px 0 0; padding: 12px 18px; font-weight: 800;
+    background: var(--white); border: 3px solid var(--ink); border-radius: 18px; box-shadow: 5px 5px 0 var(--ink);
+}
+
+/* one person */
+.vtile {
+    position: relative;
+    margin: 0;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    background: var(--sky);
+    border: var(--line) solid var(--ink);
+    border-radius: 28px 28px 28px 8px;
+    box-shadow: 6px 6px 0 var(--ink);
+    transition: box-shadow .12s, transform .12s;
+}
+.vtile video {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: cover; background: #0e0a1b; opacity: 0;
+}
+.vtile.cam-on video { opacity: 1; }
+.vtile.me video { transform: scaleX(-1); }                /* your own picture is a mirror */
+.vtile-face {
+    position: absolute; inset: 0; display: grid; place-items: center;
+    background: repeating-linear-gradient(90deg, var(--sky) 0 22%, #A9E3FF 22% 78%, var(--sky) 78% 100%);
+}
+.vtile.cam-on .vtile-face { display: none; }
+.vtile-face .avatar {
+    width: 104px; height: 104px; font-size: 48px; border-width: 4px;
+    box-shadow: 0 5px 0 var(--ink), inset 0 -7px 0 rgba(27, 18, 48, .18), inset 4px 4px 0 rgba(255, 255, 255, .5);
+}
+.call-grid[data-count="5"] .vtile-face .avatar, .call-grid[data-count="6"] .vtile-face .avatar { width: 80px; height: 80px; font-size: 36px; }
+.call-grid[data-count="7"] .vtile-face .avatar, .call-grid[data-count="8"] .vtile-face .avatar { width: 64px; height: 64px; font-size: 28px; border-width: 3px; }
+.vtile.away { opacity: .8; filter: saturate(.55); }
+
+.vtile-name {
+    position: absolute; left: 12px; bottom: 12px; max-width: calc(100% - 24px);
+    display: flex; align-items: center; gap: 6px;
+    padding: 3px 12px 4px 10px; font-size: 14px; font-weight: 800;
+    background: var(--white); border: 3px solid var(--ink); border-radius: 999px; box-shadow: 0 3px 0 var(--ink);
+}
+.vtile-who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vtile-badges { display: flex; gap: 4px; }
+.vtile-badges:empty { display: none; }
+.vtile-ico { display: grid; place-items: center; color: #C0322B; }
+
+/* whoever is talking gets a green ring */
+.vtile.speaking { box-shadow: 0 0 0 6px var(--green), 6px 6px 0 var(--ink); transform: translateY(-2px); }
+
+/* ---- controls (bottom of the stage) ---- */
+.call-error { margin: 0 22px 12px; }
+.call-controls {
+    flex: none; display: flex; flex-direction: column; align-items: center; gap: 10px;
+    padding: 14px 16px 18px; background: var(--white); border-top: var(--line) solid var(--ink);
+}
+.call-status { margin: 0; max-width: 100%; text-align: center; font-size: 14px; font-weight: 800; color: #5b5273; }
+.call-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; }
+.call-btn {
+    display: grid; place-items: center; width: 62px; height: 54px; padding: 0;
+    color: var(--ink); background: var(--yellow);
+    border: 3px solid var(--ink); border-radius: 16px;
+    box-shadow: 0 6px 0 var(--ink), inset 0 4px 0 rgba(255, 255, 255, .45);
+    cursor: pointer; transition: transform .08s, box-shadow .08s;
+}
+.call-btn:hover:not(:disabled) { transform: translateY(-2px); box-shadow: 0 8px 0 var(--ink), inset 0 4px 0 rgba(255, 255, 255, .45); }
+.call-btn:active:not(:disabled) { transform: translateY(5px); box-shadow: 0 1px 0 var(--ink), inset 0 4px 0 rgba(255, 255, 255, .45); }
+.call-btn.off { background: var(--pink); }
+.call-btn.leave { color: var(--white); background: #F0443C; }
+.call-btn:disabled { opacity: .55; cursor: not-allowed; }
+.call-join { min-width: 190px; }
+
+/* the sound of the call: nothing to see */
+.call-audio { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+/* ---------- small screens ---------- */
+@media (max-width: 900px) {
+    .call-body { padding: 14px 12px; }
+    .call-grid, .call-grid[data-count="5"], .call-grid[data-count="6"], .call-grid[data-count="7"], .call-grid[data-count="8"] {
+        grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
+    }
+    .call-grid[data-count="1"] { grid-template-columns: minmax(0, 1fr); }
+    .vtile { border-radius: 20px 20px 20px 6px; box-shadow: 4px 4px 0 var(--ink); }
+    .vtile-face .avatar, .call-grid[data-count="5"] .vtile-face .avatar, .call-grid[data-count="6"] .vtile-face .avatar,
+    .call-grid[data-count="7"] .vtile-face .avatar, .call-grid[data-count="8"] .vtile-face .avatar { width: 56px; height: 56px; font-size: 26px; border-width: 3px; }
+    .vtile-name { left: 8px; bottom: 8px; font-size: 12px; }
+}
+@media (max-width: 480px) {
+    .call-grid:not([data-count="1"]) { grid-template-columns: minmax(0, 1fr); }
+    .call-btn { width: 54px; height: 48px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dock-wave i { animation: none; height: 12px; }
+    .vtile, .call-btn { transition: none; }
+}

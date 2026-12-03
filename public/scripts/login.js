@@ -56,6 +56,7 @@ function connect() {
         retryDelay = 1000;
         logLine("System", "Handshake complete. WebSocket ready.");
         setStatus("online");
+        if (oauthAuto) sendOauthLogin();          // we just came back from Google / GitHub: carry on straight away
         (loginForm.hidden ? signupUser : loginUser).focus();
     };
 
@@ -75,7 +76,7 @@ function connect() {
             saveSession(myId, m.name, mySecret);
             pageGo("/chat");
         } else if (m.type === "AUTHERR") {
-            failAuth(m.name);
+            if (oauthSending) oauthFailed(m.name); else failAuth(m.name);
         }
     };
 
@@ -492,6 +493,7 @@ function authenticate(type, name, password) {
 function failAuth(text) {
     clearTimeout(authTimer);
     authBusy = false;
+    oauthSending = false;
     setStatus(state);
     showAuthError(text);
 }
@@ -514,6 +516,124 @@ signupForm.addEventListener("submit", (e) => {
     if (signupPass.value !== signupConfirm.value) return showAuthError("Passwords don't match.");
     authenticate("SIGNUP", name, signupPass.value);
 });
+
+// ---------- Google / GitHub sign-in (OAuth 2.0) ----------
+// The two buttons are links to /login/google and /login/github. The server sends you to the provider and, when you
+// come back, creates or finds your BISCORD account and sets a cookie. We land here again (with ?signedin=1), ask
+// /api/me who the cookie belongs to, and send OAUTHLOGIN over the WebSocket: the server knows the cookie, so no
+// password is needed. The answer is AUTHOK (handled above, same as a password login) or AUTHERR.
+const oauthResume = $("oauthResume"), oauthErrorBox = $("oauthError");
+const OAUTH_MESSAGES = {
+    denied: "Sign-in was cancelled.",
+    state: "That sign-in link expired. Please try again.",
+    exchange: "Couldn't finish signing in with that provider. Please try again.",
+    profile: "Couldn't read your profile from that provider. Please try again.",
+    account: "Couldn't create your BISCORD account. Check the server window.",
+    session: "The server couldn't start your session. Please try again.",
+    start: "Couldn't start the sign-in. Please try again.",
+    nogoogle: "Google sign-in isn't set up on this server yet (see config.bzg).",
+    nogithub: "GitHub sign-in isn't set up on this server yet (see config.bzg)."
+};
+let oauthUser = null;        // { username, provider, picture } while this browser holds a Google / GitHub sign-in
+let oauthAuto = false;       // true when we have just come back from the provider
+let oauthSending = false;    // an OAUTHLOGIN is waiting for its answer
+
+function showOauthError(text) {
+    oauthErrorBox.textContent = text;
+    oauthErrorBox.hidden = !text;
+}
+
+// Only Google's and GitHub's own picture hosts are used.
+function oauthPictureUrl(url) {
+    try {
+        const u = new URL(url), h = u.hostname.toLowerCase();
+        if (u.protocol === "https:" && (h === "avatars.githubusercontent.com" || h.endsWith(".googleusercontent.com"))) return u.href;
+    } catch (err) { /* no picture */ }
+    return "";
+}
+
+function showOauthResume() {
+    if (!oauthUser) { oauthResume.hidden = true; return; }
+    const name = oauthUser.username;
+    $("oauthName").textContent = name;
+    $("oauthVia").textContent = (oauthAuto ? "Signing you in with " : "Signed in with ") + (oauthUser.provider === "github" ? "GitHub" : "Google") + (oauthAuto ? "..." : "");
+    const av = $("oauthAvatar");
+    av.replaceChildren();
+    av.textContent = name.charAt(0).toUpperCase();
+    av.style.backgroundColor = PALETTE[(name.charCodeAt(0) || 0) % PALETTE.length];
+    const src = oauthPictureUrl(oauthUser.picture);
+    if (src) {
+        const img = document.createElement("img");
+        img.className = "avatar-img";
+        img.alt = "";
+        img.referrerPolicy = "no-referrer";
+        img.addEventListener("error", () => img.remove());
+        img.src = src;
+        av.append(img);
+    }
+    $("oauthContinue").disabled = oauthSending;
+    oauthResume.hidden = false;
+}
+
+function sendOauthLogin() {
+    if (!oauthUser || oauthSending || authBusy || state !== "online") return;
+    oauthSending = true;
+    authBusy = true;
+    setStatus(state);
+    showOauthResume();
+    clearTimeout(authTimer);
+    authTimer = setTimeout(() => oauthFailed("The server didn't answer. Is app.bzg running?"), AUTH_WAIT_MS);
+    if (!sendPacket("OAUTHLOGIN", myId, "", mySecret)) oauthFailed("Not connected yet. Wait for the green dot.");
+}
+
+function oauthFailed(text) {
+    clearTimeout(authTimer);
+    authBusy = false;
+    oauthSending = false;
+    oauthAuto = false;
+    oauthUser = null;
+    setStatus(state);
+    showOauthResume();
+    showOauthError(text);
+}
+
+async function checkOauthSession() {
+    try {
+        const response = await fetch("/api/me", { cache: "no-store", credentials: "same-origin" });
+        if (!response.ok) return;                       // 401: no Google / GitHub sign-in in this browser
+        const me = await response.json();
+        if (!me || typeof me.username !== "string" || !me.username) return;
+        oauthUser = me;
+        showOauthResume();
+        if (oauthAuto) sendOauthLogin();
+    } catch (err) { /* not signed in, or the server is not reachable yet: the normal form is there */ }
+}
+
+$("oauthContinue").addEventListener("click", () => { showOauthError(""); oauthAuto = false; sendOauthLogin(); });
+$("oauthSwitch").addEventListener("click", async () => {
+    try { await fetch("/logout", { method: "POST", credentials: "same-origin" }); } catch (err) { /* the banner goes away anyway */ }
+    oauthUser = null;
+    oauthAuto = false;
+    showOauthResume();
+});
+
+(function startOauth() {
+    const query = new URLSearchParams(location.search);
+    const problem = query.get("autherror");
+    oauthAuto = query.get("signedin") === "1";
+    if (problem) {
+        showOauthError(OAUTH_MESSAGES[problem] || "Sign-in didn't work. Please try again.");
+        logLine("System", "Google / GitHub sign-in failed: " + problem);
+    }
+    if (problem || oauthAuto) history.replaceState(null, "", location.pathname);   // a refresh must not repeat it
+    if (oauthAuto) {
+        oauthResume.hidden = false;
+        $("oauthName").textContent = "Almost there...";
+        $("oauthVia").textContent = "Signing you in...";
+        $("oauthContinue").disabled = true;
+    }
+    checkOauthSession();
+})();
 
 // A message left by the chat page (for example "That account is already online ...").
 const flash = takeFlash();

@@ -125,6 +125,7 @@ function setStatus(next) {
     msgInput.disabled = !(online && joined);
     sendBtn.disabled = !(online && joined);
     attachBtn.disabled = !(online && joined);
+    if (typeof updateVoiceButtons === "function") updateVoiceButtons();     // call.js: Join is only possible while connected
 }
 
 // Every packet looks like  TYPE|id|name|payload
@@ -290,6 +291,7 @@ function connect() {
             resetPeers();
             requestUsers();
             rescanAvatars();
+            if (typeof voiceReady === "function") voiceReady();             // call.js: who is in the voice channels now?
             sendPacket("HELLO", myId, myName, "re");
             if (!connToast.hidden) {
                 showConnToast("back", "Reconnected");
@@ -309,6 +311,12 @@ function connect() {
         if (wrapped) data = wrapped[1];
 
         const m = parse(data);
+        // Voice / video call packets (call.js). Only the server sends them: a copy that came wrapped as
+        // "User <n> says: ..." was relayed from another client, so it is a fake and is ignored.
+        if (m.type.slice(0, 2) === "VC") {
+            if (!wrapped && typeof onVoicePacket === "function") onVoicePacket(m);
+            return;
+        }
         // Profile packets are only ever sent by the server to one tab. A copy that came wrapped as
         // "User <n> says: ..." was relayed from another client, so it is a fake and is ignored.
         if (wrapped && /^(PROF|PF|ACCT|NAMECHG)/.test(m.type)) return;
@@ -358,6 +366,7 @@ function connect() {
         if (historyDone) finishHistory();
         cancelTyping();
         clearAllTypers();
+        if (typeof voiceSocketLost === "function") voiceSocketLost();      // call.js: the server has dropped us from the call
         setStatus("offline");
         logLine("System", "Connection closed. Retrying in " + (retryDelay / 1000) + "s ...");
         if (joined) showConnToast("lost", "Connection lost. Trying to reconnect...");
@@ -561,6 +570,7 @@ async function finishClaim() {
     renderChannel();
     requestUsers();
     sendPacket("HELLO", myId, myName, "");
+    if (typeof voiceReady === "function") voiceReady();                    // call.js: who is in the voice channels?
     msgInput.focus();
 }
 
@@ -688,6 +698,7 @@ function renderChannel() {
 }
 
 function switchChannel(ch) {
+    if (typeof closeVoiceStage === "function") closeVoiceStage();      // call.js: leave the voice stage, show the text chat
     if (ch === current) { closeDrawers(); return; }
     stopTyping();                       // we were typing in the old channel
     drafts[current] = msgInput.value;   // keep what was typed, per channel
@@ -1824,6 +1835,7 @@ function handleServerReply(m) {
 
 // Log out: tell everyone we left, tell the server to forget this login, go back to the login page.
 $("logoutBtn").addEventListener("click", () => {
+    if (typeof voiceLogout === "function") voiceLogout();               // call.js: leave the call, forget a Google / GitHub sign-in
     leaving = true;
     if (joined) sendPacket("BYE", myId, myName, "");
     sendPacket("LOGOUT", myId, myName, "");
@@ -3554,6 +3566,7 @@ function showAcctToast(text) {
 // ----- somebody changed their username (NAMECHG) -----
 // The account is the same, only the name changed, so everything we know about the old name moves to the new one.
 function onNameChanged(oldName, newName) {
+    if (typeof voiceRenamed === "function") voiceRenamed(oldName, newName);   // call.js
     if (!oldName || !newName) return;
     const oldKey = oldName.toLowerCase(), newKey = newName.toLowerCase();
     const mine = same(oldName, myName);
@@ -3610,7 +3623,8 @@ function onNameChanged(oldName, newName) {
 }
 
 // ----- ways in -----
-$("acctBtn").addEventListener("click", () => openAccount($("acctBtn")));
+// (the Account button is commented out in chat.html, so look for it first instead of crashing the script)
+if ($("acctBtn")) $("acctBtn").addEventListener("click", () => openAccount($("acctBtn")));
 
 // Escape closes the top-most account pop-up (the confirm one first), and Tab stays inside it.
 // Runs before the page-wide Escape handler so that one key press only closes one thing.

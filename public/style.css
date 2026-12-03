@@ -2088,3 +2088,31 @@ textarea#msgInput { flex: 1; min-width: 0; }
 .bubble .fx-spoiler:not(.open) * { color: transparent; text-shadow: none; background: none; border-color: transparent; }
 .bubble .fx-spoiler.open { cursor: pointer; background: rgba(27, 18, 48, .18); color: inherit; user-select: auto; }
 .msg.mine .bubble .fx-spoiler.open, .fmt-preview .bubble .fx-spoiler.open { background: rgba(255, 255, 255, .25); }
+
+/* ------------------------------------------------------------
+   GOOGLE / GITHUB SIGN-IN (login page)
+------------------------------------------------------------ */
+.oauth { margin-top: 26px; }
+.oauth-or { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; font-size: 14px; font-weight: 800; color: #5b5273; }
+.oauth-or::before, .oauth-or::after { content: ""; flex: 1; height: 4px; background: var(--ink); border-radius: 4px; }
+.oauth-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.oauth-btn { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 9px 12px 11px; font-size: 18px; text-align: center; text-decoration: none; }
+.oauth-btn svg { flex: none; display: block; }
+.oauth-btn.google { background: var(--white); }
+.oauth-btn.github { color: var(--white); background: var(--ink); box-shadow: 0 6px 0 var(--ink), inset 0 4px 0 rgba(255, 255, 255, .22); }
+.oauth-btn.github:hover { box-shadow: 0 8px 0 var(--ink), inset 0 4px 0 rgba(255, 255, 255, .22); }
+.oauth .error { margin-top: 18px; }
+
+.oauth-resume {
+    display: flex; align-items: center; gap: 12px; margin: 0 0 20px; padding: 10px 12px;
+    background: var(--paper); border: 3px solid var(--ink); border-radius: 18px; box-shadow: 4px 4px 0 var(--ink);
+}
+.oauth-resume[hidden] { display: none; }
+.oauth-resume .avatar { position: relative; overflow: hidden; }
+.oauth-resume .who { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.2; }
+.oauth-resume .who b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oauth-resume .who small { font-size: 13px; font-weight: 800; color: #5b5273; }
+.oauth-resume .actions { display: flex; gap: 8px; }
+.oauth-resume .btn.small { padding: 4px 10px 6px; font-size: 14px; }
+.avatar-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+@media (max-width: 480px) { .oauth-resume { flex-wrap: wrap; } .oauth-resume .actions { width: 100%; } .oauth-resume .actions .btn { flex: 1; } }

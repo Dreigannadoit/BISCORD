@@ -1,0 +1,23 @@
+// BISCORD settings. Copy this file to config.bzg and fill it in.
+// config.bzg holds your OAuth client secrets, so it is in .gitignore: NEVER commit it.
+//
+// Google:  https://console.cloud.google.com/  ->  APIs & Services -> Credentials -> OAuth client ID (Web application)
+//          add the googleRedirectUri below as an Authorized redirect URI, and add every group member as a Test user
+// GitHub:  GitHub -> Settings -> Developer settings -> OAuth Apps -> New OAuth App
+//          Homepage URL = baseUrl,  Authorization callback URL = githubRedirectUri
+var googleClientId = "YOUR_GOOGLE_CLIENT_ID";
+var googleClientSecret = "YOUR_GOOGLE_CLIENT_SECRET";
+var githubClientId = "YOUR_GITHUB_CLIENT_ID";
+var githubClientSecret = "YOUR_GITHUB_CLIENT_SECRET";
+
+// The address people type in the browser, with no slash at the end. It must match the address bar exactly.
+//   Local:                 https://localhost            (this program serves HTTPS itself, on port 443, using the certificate below.
+//                                                        Write https://localhost:8443 to use another port, for example on Linux without sudo)
+//   Codespaces / ngrok:    https://<your-public-address>  (the host adds the HTTPS; this program then serves plain HTTP on port 8000, so forward that port)
+var baseUrl = "https://localhost";
+var googleRedirectUri = "https://localhost/google-callback";
+var githubRedirectUri = "https://localhost/github-callback";
+
+// Only used for https://localhost. Make the files with the openssl command in the README (SSL certificate).
+var certificatePath = "cert/cert.pem";
+var privateKeyPath = "cert/key.pem";

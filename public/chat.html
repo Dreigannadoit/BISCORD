@@ -12,6 +12,7 @@
         rel="stylesheet">
 
     <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="/call.css">
     <!-- page transitions: must load in the head so the new page is covered from its first frame -->
     <script src="/scripts/transition.js"></script>
 </head>
@@ -52,6 +53,19 @@
             <div class="chan-scroll">
                 <h2 class="section">Text channels</h2>
                 <ul id="channelList" class="channel-list"></ul>
+                <h2 class="section section-voice">Voice channels</h2>
+                <ul id="voiceList" class="channel-list voice-list"></ul>
+            </div>
+
+            <!-- shown while you are in a call: which channel, quick mic / camera / leave buttons -->
+            <div id="callDock" class="call-dock" hidden>
+                <button id="dockOpen" class="dock-open" type="button" title="Open the call">
+                    <span class="dock-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+                    <span class="dock-text"><b id="dockState">Connected</b><small id="dockRoom"></small></span>
+                </button>
+                <button id="dockMic" class="dock-btn" type="button"></button>
+                <button id="dockCam" class="dock-btn" type="button"></button>
+                <button id="dockLeave" class="dock-btn leave" type="button" title="Leave the call" aria-label="Leave the call"></button>
             </div>
             <div class="usercard">
                 <div id="meOpen" class="me-open" role="button" tabindex="0" aria-haspopup="dialog"
@@ -88,12 +102,41 @@
                 <button id="chanBtn" class="btn small nav-btn" type="button" aria-expanded="false"
                     aria-controls="channels">Channels</button>
                 <span class="hash" aria-hidden="true">#</span>
+                <span class="vhash" aria-hidden="true"></span>
                 <h2 id="chanName">general</h2>
                 <span id="chanTopic" class="topic"></span>
                 <span class="spacer"></span>
                 <button id="whoBtn" class="btn small nav-btn" type="button" aria-expanded="false"
                     aria-controls="panel">Who's here</button>
             </header>
+
+            <!-- ===================== VOICE / VIDEO CALL STAGE (replaces the chat while a voice channel is open) ===================== -->
+            <section id="callStage" class="call-stage" aria-label="Voice channel">
+                <div class="call-body">
+                    <div id="callEmpty" class="call-empty" hidden>
+                        <svg viewBox="0 0 120 110" class="call-empty-mascot" aria-hidden="true">
+                            <path d="M20 10 H100 Q112 10 112 22 V66 Q112 78 100 78 H66 L46 100 L48 78 H20 Q8 78 8 66 V22 Q8 10 20 10 Z" fill="#FFD23F" stroke="#1B1230" stroke-width="6" stroke-linejoin="round" />
+                            <ellipse cx="40" cy="40" rx="7" ry="10" fill="#1B1230" /><ellipse cx="80" cy="40" rx="7" ry="10" fill="#1B1230" />
+                            <circle cx="42" cy="35" r="3" fill="#fff" /><circle cx="82" cy="35" r="3" fill="#fff" />
+                            <circle cx="26" cy="56" r="6" fill="#FF6FA5" /><circle cx="94" cy="56" r="6" fill="#FF6FA5" />
+                            <path d="M46 55 Q60 68 74 55" fill="none" stroke="#1B1230" stroke-width="5" stroke-linecap="round" />
+                        </svg>
+                        <p id="callEmptyText"></p>
+                    </div>
+                    <div id="callGrid" class="call-grid" data-count="0"></div>
+                </div>
+                <p id="callError" class="error call-error" role="alert" hidden></p>
+                <div class="call-controls">
+                    <p id="callStatus" class="call-status" role="status"></p>
+                    <div class="call-buttons" role="toolbar" aria-label="Call controls">
+                        <button id="callJoin" class="btn call-join" type="button">Join Voice</button>
+                        <button id="micToggle" class="call-btn" type="button"></button>
+                        <button id="camToggle" class="call-btn" type="button"></button>
+                        <button id="deafToggle" class="call-btn" type="button"></button>
+                        <button id="callLeave" class="call-btn leave" type="button" hidden></button>
+                    </div>
+                </div>
+            </section>
 
             <div id="log" class="log" role="log" aria-live="polite">
                 <div id="welcome" class="welcome">
@@ -186,6 +229,9 @@
             aria-label="Accept these changes?"></section>
     </div>
 
+    <!-- the sound of everybody in your call (one <audio> per person, added by call.js) -->
+    <div id="callAudio" class="call-audio" aria-hidden="true"></div>
+
     <div id="lightbox" class="lightbox" hidden>
         <button id="lbClose" class="btn small" type="button">Close</button>
         <img id="lbImg" alt="Picture preview">
@@ -226,6 +272,7 @@ ________ _____________________.___     _____ __________    _____      _____ ____
     <script src="/scripts/common.js"></script>
     <script src="/scripts/format.js"></script>
     <script src="/scripts/chat.js"></script>
+    <script src="/scripts/call.js"></script>
 </body>
 
 </html>

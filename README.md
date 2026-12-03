@@ -29,7 +29,7 @@ BISCORD lets people on the same network sign up, log in and chat in real time in
 
 ### How it works
 
-The server is one BSL program listening on **port 8000**. The same port handles both plain HTTP (pages and assets) and WebSocket traffic (chat, accounts, history). Everything the clients send is a text packet shaped like:
+The server is one BSL program listening on **port 8000** (or on 443 with HTTPS for `https://localhost`; see [section 4](#4-google--github-sign-in-and-voice--video-calls-lab-3)). The same port handles both plain HTTP (pages and assets) and WebSocket traffic (chat, accounts, history). Everything the clients send is a text packet shaped like:
 
 ```
 TYPE|id|name|payload
@@ -188,6 +188,8 @@ Then it updates only the logged-in user's row of `users`. Messages, pictures and
 ---
 
 ## 2. Installation & Setup Guide
+
+> **Lab 3 update:** the server now runs over **HTTPS** (needed for the camera and microphone) and reads its settings from `config.bzg`. Where this guide says `http://localhost:8000` or `http(8000)`, the address and port now come from `baseUrl` in `config.bzg`. **Follow [section 4](#4-google--github-sign-in-and-voice--video-calls-lab-3) to set it up.**
 
 ### Requirements
 
@@ -385,6 +387,174 @@ The edit view of your own profile. You can change the backdrop picture and the p
 The page shown for any unknown URL, for example `http://localhost:8000/this_doesnt_exist`. It matches the look of the rest of the app and has a **Back to BISCORD** button that returns to the login page.
 
 ---
+
+## 4. Google / GitHub Sign-in and Voice / Video Calls (Lab 3)
+
+Two features were added to BISCORD, following *Lab 3: OAuth 2.0 & WebRTC with Bonezegei Scripting Language* and the `BSL_OAuth_and_WebRTC` starter:
+
+1. **Sign in with Google or GitHub** (OAuth 2.0) on the login page, next to the normal username / password login.
+2. **Voice and video calls** (WebRTC), Discord style: two **voice channels** (*Lounge* and *News Hall*) under the text channels, with a video stage, mic / camera / deafen / leave buttons, a "who is talking" ring, and a call bar that stays in the sidebar while you keep chatting.
+
+### 4.1 Requirements
+
+- **Bonezegei Scripting Language v1.3.4** (check with `bonezegei --version`). Windows: uninstall any older version, then install / update **Bonezegei Scripting Language** from the Microsoft Store. Linux / Codespaces:
+  ```bash
+  wget https://github.com/bonezegei/Bonezegei_Scripting_Language/raw/refs/heads/main/Release/Latest/Bonezegei-x86.deb
+  sudo apt update && sudo apt install -y ./Bonezegei-x86.deb
+  ```
+- `openssl` (for the local certificate) and a Google and / or GitHub account to make the OAuth apps.
+- `lib/http/http.dll` in this project is the HTTP library from the starter repo. It has the OAuth and HTTPS functions (`enableTLS`, `oauthStart`, ...) that the older one lacked.
+
+### 4.2 Setup
+
+**1. Make `config.bzg`** (it holds secrets, so it is in `.gitignore`, **never commit it**):
+
+```bash
+cp config.example.bzg config.bzg      # Windows: copy config.example.bzg config.bzg
+```
+
+Fill in the four OAuth values (steps 2 and 3). Leave `baseUrl` and the redirect URIs as they are for local use.
+
+**2. Google OAuth** ([console.cloud.google.com](https://console.cloud.google.com/)): create or pick a project, then
+*APIs & Services → OAuth consent screen* → **External**, and add every group member as a **Test user**.
+Then *Credentials → Create Credentials → OAuth client ID → Web application* and add the Authorized redirect URI `https://localhost/google-callback` (or `<your baseUrl>/google-callback`). Copy the Client ID and Client Secret into `config.bzg`.
+
+**3. GitHub OAuth**: *GitHub → Settings → Developer settings → OAuth Apps → New OAuth App*. Homepage URL `https://localhost`, Authorization callback URL `https://localhost/github-callback`. Copy the Client ID and **Generate a new client secret** into `config.bzg`.
+
+**4. SSL certificate** (only for `https://localhost`):
+
+```bash
+mkdir -p cert
+openssl req -x509 -newkey rsa:4096 -keyout cert/key.pem -out cert/cert.pem -sha256 -days 365 -nodes -subj "/CN=localhost"
+```
+
+The first time you open `https://localhost`, click **Advanced → Proceed to localhost (unsafe)**. On Linux / macOS, port 443 needs `sudo`; or write `https://localhost:8443` as `baseUrl` (and in both redirect URIs and both OAuth apps) to use another port.
+
+**5. Install and run:**
+
+```bash
+bzg install
+bzg run            # same as: bonezegei app.bzg
+```
+
+The terminal prints `Open https://localhost`. Open it, sign in, open a voice channel and press **Join Voice**. For a call, a second person needs to open the same address (see Codespaces below, or use two browser profiles on one PC).
+
+**Codespaces / ngrok / any host that adds HTTPS for you:** set `baseUrl` to the public `https://` address (no slash at the end) and use it for both redirect URIs and in both OAuth apps. You do not need the certificate. The server works this out from `baseUrl`:
+
+| `baseUrl` | What `app.bzg` does |
+|---|---|
+| `https://localhost` or `https://localhost:<port>` (also `127.0.0.1`) | Serves **HTTPS itself** with `cert/cert.pem` and `cert/key.pem`, on port 443 (or `<port>`) |
+| any other `https://...` address | Serves **plain HTTP on port 8000**; forward that port (in Codespaces make port 8000 *Public*, with ngrok run `ngrok http 8000`) |
+
+The browser's address bar must match `baseUrl` exactly, because the server compares the `Origin` header to it.
+
+### 4.3 How Google / GitHub sign-in works
+
+```
+login page ──click "Google"──▶ /login/google ──▶ accounts.google.com (you approve)
+                                                      │
+ /google-callback  ◀──────────── ?code=... ───────────┘
+   1. check the state cookie, trade the code for a token, read the profile
+   2. find or create the BISCORD account for that Google / GitHub id     (table oauth_accounts)
+   3. set the HttpOnly session cookie bsl_session, redirect to /?signedin=1
+ login page ──GET /api/me──▶ who the cookie belongs to
+ login page ──WebSocket──▶   OAUTHLOGIN|id||secret   (the server saw the cookie when the socket connected)
+            ◀──────────────  AUTHOK|id|username|     (exactly like a password login)  ──▶ /chat
+```
+
+- **No password is typed or stored.** An account made this way stores the marker `!oauth!<provider>` instead of a password; `doLogin` and the account-settings code refuse such accounts, so the only way in is through the provider.
+- Accounts are matched by the provider's own **id**, never by name or e-mail. Signing in with Google as "Robert" when a password user "Robert" exists makes a *new* account (`Robert2`); it never takes over the old one.
+- The username comes from the profile (Google first name, or GitHub login), cleaned to letters, digits and `_ . -`, at most 16 characters, and numbered if taken.
+- A Google / GitHub profile picture is shown on call tiles and in the voice list (only from Google's or GitHub's own picture hosts, and only if the person hasn't uploaded their own).
+- If the browser still holds a sign-in when you visit the login page, it offers **Continue as ... / Not you?** instead of silently logging you in. **Log out** in the chat also clears the cookie (`POST /logout`, accepted only from the page's own `Origin`).
+- Errors (cancelled, expired link, provider unreachable, provider not configured) bring you back to the login page with a message.
+
+### 4.4 How the calls work
+
+Audio and video go **directly between browsers** (WebRTC), one connection per pair of people (a *mesh*, so a voice channel holds **at most 8 people**). The server never sees the media. It only keeps track of who is in which voice channel and passes along the connection notes (SDP offers / answers and ICE candidates), because browsers can't find each other without a go-between.
+
+```
+ Newcomer                          Server (app.bzg)                       People already there
+    │── VCJOIN|id||secret|room|flags ─▶│                                          │
+    │◀─ VCOK, then one VCPEER per person already in the channel                   │
+    │                                  │── VCJOINED (to everybody) ──────────────▶│
+    │── VCSIG ... offer (in pieces) ──▶│── relayed to that person only ──────────▶│
+    │◀───────────────────── relayed answer ───────────────────────────────────────│
+    │◀══════════════ audio / video straight between the two browsers ═══════════▶│
+```
+
+- **The person who joins last sends the offers**, so two people never offer to each other at once.
+- Connection notes are cut into 1000-character pieces (`SIG_CHUNK` in `call.js`) so every packet stays small, and put back together on arrival.
+- Each connection has one audio and one video slot from the start, so turning a camera or microphone on or off in the middle of a call needs no new negotiation. Turning the camera **off** really stops it (the camera light goes out).
+- A ring appears around whoever is talking (Web Audio level meter), a muted / deafened icon shows for others, and **Deafen** silences everyone you hear.
+- If the camera or microphone can't be used (no device, permission refused, no HTTPS) you still join, **listen-only**, with a message saying why.
+- Closing the tab, logging out, or losing the connection removes you from the call on the server side too.
+- Only **STUN** is configured (`ICE_SERVERS` in `call.js`). On some strict networks (symmetric NAT, some school / campus Wi-Fi) two people may fail to connect without a **TURN** server; the status line then says which person couldn't be reached.
+
+New packets (full list at the top of `app.bzg`):
+
+| Packet | Direction | Meaning |
+|---|---|---|
+| `OAUTHLOGIN\|id\|\|secret` | client → server | Log this tab in as the account of the OAuth cookie |
+| `VCLIST` | client → server | Who is in which voice channel? Answered with `VCP` rows and `VCPEND` |
+| `VCJOIN\|id\|\|secret\|room\|flags` | client → server | Join a voice channel (`flags`: microphone, camera, deafen as `0`/`1`) |
+| `VCLEAVE`, `VCSTATE` | client → server | Leave; change `flags` |
+| `VCSIG\|id\|\|secret\|to\|msgId\|i\|n\|chunk` | client → server → one client | One piece of a connection note, for someone in the same channel |
+| `VCOK`, `VCPEER`, `VCP`, `VCPEND`, `VCERR` | server → one client | Answers to the above |
+| `VCJOINED`, `VCLEFT`, `VCFLAGS` | server → everyone | Who joined, left, or changed `flags` |
+
+Every request that changes something carries the login secret, and the server ignores any `VC...` packet that a client tries to send as if it were the server's, so nobody can speak for another person with just their (public) tab id.
+
+### 4.5 What changed
+
+| File | Change |
+|---|---|
+| `app.bzg` | Reads `config.bzg`; HTTPS / port chosen from `baseUrl`; OAuth routes (`/login/*`, `/*-callback`, `/api/me`, `POST /logout`); `oauth_accounts` table; `OAUTHLOGIN`; the voice-channel server (`VC*` packets); refuses password login for OAuth accounts |
+| `lib/http/http.dll` | Replaced with the starter's build (adds OAuth and TLS) |
+| `config.example.bzg` | **New.** Template for `config.bzg` (placeholders only) |
+| `.gitignore` | Now also ignores `config.bzg`, `cert/`, `*.pem`, `*.key` |
+| `public/login.html`, `scripts/login.js`, `style.css` | Google / GitHub buttons, "Continue as ..." banner, error messages |
+| `public/chat.html`, `scripts/chat.js` | Voice channel list, call dock, call stage, a few hooks that call `call.js` |
+| `public/scripts/call.js` | **New.** The whole WebRTC client |
+| `public/call.css` | **New.** Styles for the voice list, dock, stage, tiles and controls |
+| `public/scripts/common.js` | Sign-in and call packets are kept out of the on-screen console (they carry the secret or are very chatty) |
+
+### 4.6 Lab report checklist (fill in before submitting)
+
+- [ ] **Group members and contributions** (everyone needs visible commits)
+
+  | Member | GitHub username | Contribution |
+  |---|---|---|
+  | _TODO_ | _TODO_ | _TODO_ |
+
+- [ ] **Terminal output**: paste `bonezegei --version` (v1.3.4), `bzg install`, and `bzg run` starting the server (`Open https://localhost`).
+- [ ] **Screenshots**: login page, successful Google sign-in, successful GitHub sign-in, and a call with **all members** connected, with chat messages.
+- [ ] **Demo video** (Google Drive / YouTube unlisted / OneDrive, "Anyone with the link"): server running, both sign-in flows, every member in the same voice channel with camera and microphone toggles and chat.
+- [ ] **Secrets**: `git status` must not list `config.bzg` or `cert/`, and they must never have been committed (even once, even if deleted later).
+- [ ] If the repository is private, add `jofelbatutay` as a collaborator.
+- [ ] Submit the repository link and the video link on MOLE.
+
+### 4.7 Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `Undefined variable googleClientId` (or similar) at start | `config.bzg` is missing: copy `config.example.bzg` to `config.bzg` |
+| `TLS setup failed` | Make the certificate (4.2 step 4); check `certificatePath` / `privateKeyPath` |
+| Browser shows a certificate warning | Normal for the self-signed local certificate: Advanced → Proceed |
+| Can't start on port 443 | Linux / macOS need `sudo`, or use `https://localhost:8443` in `baseUrl` and both redirect URIs |
+| Google: `redirect_uri_mismatch` | The redirect URI in Google Cloud must equal `googleRedirectUri` character for character |
+| Google: `access_denied` / app not verified | Add the account as a **Test user** on the OAuth consent screen |
+| "Google / GitHub sign-in isn't set up" on the login page | The values in `config.bzg` are still the placeholders |
+| "Your Google / GitHub sign-in has expired" right after signing in | `baseUrl` doesn't match the address bar (the terminal prints the two values); fix it and sign in again |
+| The camera / microphone buttons do nothing or "needs https" | Open the page through `https://` (or `localhost`), and allow the permission in the browser |
+| Two people can't hear / see each other | Check the status line under the call; a TURN server may be needed on that network (see 4.4) |
+| "That account is already online" | BISCORD allows one tab per account; log out of the other tab |
+
+### 4.8 Limitations
+
+- A channel is a mesh of direct connections, so it is meant for small groups (up to 8). There is no screen sharing and no choice of microphone / camera device yet.
+- Accounts made with Google / GitHub can't change their name or password in account settings (they have no password). They keep working only while the provider still approves the sign-in.
+- OAuth sign-ins are kept in the server's memory for an hour, so they are forgotten when the server restarts.
 
 ## Expected Terminal Output
 
