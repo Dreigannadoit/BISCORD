@@ -1772,7 +1772,8 @@ function finishLogin(provider, tokenUrl, clientId, clientSecret, redirectUri, pr
         oauthFail("exchange");
         return;
     }
-    var headers = "Authorization: Bearer " + token + "\r\nAccept: application/json\r\n";
+    // GitHub's API refuses (403) any request without a User-Agent header; Google ignores it.
+    var headers = "Authorization: Bearer " + token + "\r\nAccept: application/json\r\nUser-Agent: BISCORD\r\n";
     var profileResponse = server.requestGET(profileUrl, headers);
     if (!isSuccess(profileResponse)) {
         oauthFail("profile");
